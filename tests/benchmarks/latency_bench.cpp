@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -43,8 +44,17 @@ static AlphaSignal make_signal(const MarketConfig& cfg, double p_win,
     return signal;
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::printf("CrowdIntel CPU-path latency benchmark (network excluded)\n");
+    const char* json_path = nullptr;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--json") == 0 && i + 1 < argc) {
+            json_path = argv[++i];
+        } else {
+            std::fprintf(stderr, "usage: %s [--json PATH]\n", argv[0]);
+            return 2;
+        }
+    }
     setenv("BOT_PRIVATE_KEY_HEX",
         "23dd72ba9070d7903cf60cad22700819abb7ae93c5788e15f038a0ece0a6697b", 1);
     setenv("BOT_MODE", "mock", 1);
@@ -59,6 +69,7 @@ int main() {
     cfg.max_order_usd = 100.0;
     cfg.max_exposure_usd = 100000000.0;
     cfg.max_daily_loss_usd = 100000000.0;
+    cfg.max_daily_buy_volume_usd = 1000000000000.0;
     cfg.taker_fee_rate = 0.0;  // isolate mechanics, not fee-policy rejections
     cfg.order_type[0] = 'F'; cfg.order_type[1] = 'A';
     cfg.order_type[2] = 'K'; cfg.order_type[3] = '\0';
@@ -135,6 +146,7 @@ int main() {
     lcfg.pool_max_dev_bps = 5000.0;      // fixture spread is 6c by design
     lcfg.max_exposure_usd = 1000000000.0;
     lcfg.max_daily_loss_usd = 1000000000.0;
+    lcfg.max_daily_buy_volume_usd = 1000000000000.0;
     lcfg.max_portfolio_exposure_usd = 1000000000.0;
     lcfg.taker_fee_rate = 0.0;
     std::strcpy(lcfg.order_type, "FAK");
@@ -245,31 +257,97 @@ int main() {
     }
     if (acc < 0.0) std::printf("unreachable %f\n", acc);  // keep the reads live
 
-    auto report = [](const char* name, std::vector<uint64_t>& samples) {
-        std::sort(samples.begin(), samples.end());
+    bool all_valid = true;
+    bool first_metric = true;
+    std::ofstream json;
+    if (json_path) {
+        json.open(json_path);
+        if (!json) {
+            std::fprintf(stderr, "FATAL: cannot write JSON: %s\n", json_path);
+            return 1;
+        }
+        json << "{\n  \"schema\": 1,\n  \"benchmark\": \"latency_bench\",\n"
+             << "  \"command\": \"" << argv[0] << " --json " << json_path << "\",\n"
+             << "  \"compiler\": \"" << __VERSION__ << "\",\n"
+             << "  \"hardware_concurrency\": " << std::thread::hardware_concurrency() << ",\n"
+             << "  \"iterations\": " << SAMPLES << ",\n"
+             << "  \"warmup\": " << WARMUP << ",\n"
+             << "  \"units\": \"ns\",\n"
+             << "  \"seed\": null,\n"
+             << "  \"seed_note\": \"OS CSPRNG salts; timing workload is deterministic but salts are not seeded\",\n"
+             << "  \"network_included\": false,\n"
+             << "  \"metrics\": [\n";
+    }
+    auto report = [&](const char* name, const std::vector<uint64_t>& samples,
+                      size_t productive, size_t total,
+                      bool require_all_productive) {
+        std::vector<uint64_t> sorted = samples;
+        std::sort(sorted.begin(), sorted.end());
         auto percentile = [&](double p) {
-            return samples[std::min(samples.size() - 1,
-                static_cast<size_t>(p * static_cast<double>(samples.size())))];
+            return sorted[std::min(sorted.size() - 1,
+                static_cast<size_t>(p * static_cast<double>(sorted.size())))];
         };
-        long double total = 0;
-        for (uint64_t value : samples) total += value;
+        long double total_ns = 0;
+        for (uint64_t value : sorted) total_ns += value;
+        const uint64_t minimum = sorted.empty() ? 0 : sorted.front();
+        const uint64_t p50 = sorted.empty() ? 0 : percentile(0.50);
+        const uint64_t p90 = sorted.empty() ? 0 : percentile(0.90);
+        const uint64_t p99 = sorted.empty() ? 0 : percentile(0.99);
+        const uint64_t maximum = sorted.empty() ? 0 : sorted.back();
+        const long double mean = sorted.empty() ? 0.0L : total_ns / sorted.size();
         std::printf("%-33s min=%6llu ns p50=%6llu p90=%6llu p99=%6llu max=%8llu mean=%8.1Lf\n",
             name,
-            static_cast<unsigned long long>(samples.front()),
-            static_cast<unsigned long long>(percentile(0.50)),
-            static_cast<unsigned long long>(percentile(0.90)),
-            static_cast<unsigned long long>(percentile(0.99)),
-            static_cast<unsigned long long>(samples.back()),
-            total / samples.size());
+            static_cast<unsigned long long>(minimum),
+            static_cast<unsigned long long>(p50),
+            static_cast<unsigned long long>(p90),
+            static_cast<unsigned long long>(p99),
+            static_cast<unsigned long long>(maximum),
+            mean);
+        if (sorted.empty() || p50 == 0 ||
+            (require_all_productive && productive != total)) {
+            std::printf("ERROR invalid metric %s: samples=%zu productive=%zu/%zu\n",
+                        name, sorted.size(), productive, total);
+            all_valid = false;
+        }
+        if (json) {
+            if (!first_metric) json << ",\n";
+            first_metric = false;
+            json << "    {\"label\": \"" << name << "\", \"count\": "
+                 << sorted.size() << ", \"productive\": " << productive
+                 << ", \"total\": " << total << ", \"min\": " << minimum
+                 << ", \"p50\": " << p50 << ", \"p90\": " << p90
+                 << ", \"p99\": " << p99 << ", \"max\": " << maximum
+                 << ", \"mean\": " << static_cast<double>(mean)
+                 << ", \"samples\": [";
+            for (size_t i = 0; i < samples.size(); ++i) {
+                if (i) json << ", ";
+                json << samples[i];
+            }
+            json << "]}";
+        }
     };
 
-    report("decision+pool+mock-submit", pool_hit);
-    report("decision+pool+layers+mock-submit", layered_hit);
-    report("decision+inline-sign+mock-submit", inline_sign);
-    report("sign only (Keccak+ECDSA)", sign_only);
-    report("consumable pool lookup+copy", pool_lookup);
-    report("bayes posterior update", bayes_update);
-    report("bayes posterior read", bayes_read);
+    report("decision+pool+mock-submit", pool_hit, successful, SAMPLES, true);
+    report("decision+pool+layers+mock-submit", layered_hit,
+           layered_successful, SAMPLES, true);
+    report("decision+inline-sign+mock-submit", inline_sign, successful,
+           SAMPLES, true);
+    report("sign only (Keccak+ECDSA)", sign_only, sign_only.size(), SAMPLES,
+           false);
+    report("consumable pool lookup+copy", pool_lookup, pool_lookup.size(),
+           SAMPLES, false);
+    report("bayes posterior update", bayes_update, bayes_update.size(),
+           SAMPLES, false);
+    report("bayes posterior read", bayes_read, bayes_read.size(), SAMPLES,
+           false);
     std::printf("No network, HMAC, DNS, TCP or TLS is included in these values.\n");
-    return 0;
+    if (json) {
+        json << "\n  ]\n}\n";
+        json.close();
+        if (!json) {
+            std::fprintf(stderr, "FATAL: failed writing JSON: %s\n", json_path);
+            return 1;
+        }
+    }
+    return all_valid ? 0 : 1;
 }
