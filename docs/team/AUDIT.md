@@ -86,6 +86,13 @@ All commands below were executed on the worker branch before the final push.
 | C++ coverage | gcovr 8.3; 4,941/6,533 `core/` lines = 75.63%; 58 files; XML + JSON |
 | Coverage tool limitation | GCC 16 gcov emitted known negative-hit counts (GCC bug 68080); gcovr warned and ignored only those parse errors |
 | Docker mock smoke | exit 0; user `10001:10001`, network `none`, `BOT_TICKS=1`, loopback `/health` HTTP 200; image built locally in 444.3 s |
+| Clean source archive | `git archive` of the final local SHA contained no build directories; out-of-tree `scripts/verify.sh` passed 41/41 and all gates on rerun |
+
+The comprehensive Python oracle is performance-sensitive and pre-existing
+flaky under host load: one clean-archive run reported 105/110 (five hot-path
+timing checks), while an immediate rerun reported 110/110. No threshold was
+relaxed. CI remains the authoritative repeatability check; a failure is retained
+as evidence rather than converted to a skip.
 
 Representative GCC latency p50 values from the verified run: pool decision
 337 ns, layered decision 479 ns, inline sign+submit 27,522 ns, isolated signature

@@ -32,4 +32,5 @@
 - TSan could not link locally because the host lacks `libtsan.so.2.0.0`; the CI TSan job remains required.
 - Latency salts use OS CSPRNG entropy, so the JSON seed is `null` rather than fabricated.
 - GCC 16's gcov emitted known negative-hit counts; gcovr warns and ignores only that tool bug.
+- The comprehensive Python oracle has pre-existing load-sensitive timing checks (one 105/110 run followed by 110/110); thresholds were not changed.
 - No live/network bot execution, venue credentials, deployment environment, order, or financial configuration was used.
