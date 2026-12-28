@@ -20,7 +20,7 @@ defaults:
 env:
   SECP256K1_COMMIT: 6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d
   PYTHON_VERSION: '3.11'
-  BOT_TOKEN_ID: 71321045679252212594626395510336467040167069592778062791519851593659551227755
+  BOT_TOKEN_ID: '71321045679252212594626395510336467040167069592778062791519851593659551227755'
 
 jobs:
   build-and-test:
@@ -92,7 +92,7 @@ jobs:
       - name: Native tests (JUnit)
         run: |
           ctest --test-dir build --output-on-failure \
-            --output-junit "$ARTIFACT_DIR/ctest.xml" \
+            --output-junit "$PWD/$ARTIFACT_DIR/ctest.xml" \
             2>&1 | tee "$ARTIFACT_DIR/ctest.log"
 
       - name: TWAP tau^1.5 regression check
@@ -174,7 +174,7 @@ jobs:
             ${{ matrix.cmake_args }} 2>&1 | tee "$ARTIFACT_DIR/configure.log"
           cmake --build build -- -j"$(nproc)" 2>&1 | tee "$ARTIFACT_DIR/build.log"
           ctest --test-dir build --output-on-failure \
-            --output-junit "$ARTIFACT_DIR/ctest.xml" \
+            --output-junit "$PWD/$ARTIFACT_DIR/ctest.xml" \
             2>&1 | tee "$ARTIFACT_DIR/ctest.log"
 
       - name: Upload sanitizer evidence
@@ -245,7 +245,7 @@ jobs:
             2>&1 | tee "$ARTIFACT_DIR/configure.log"
           cmake --build build -- -j"$(nproc)" 2>&1 | tee "$ARTIFACT_DIR/build.log"
           ctest --test-dir build --output-on-failure \
-            --output-junit "$ARTIFACT_DIR/ctest.xml" \
+            --output-junit "$PWD/$ARTIFACT_DIR/ctest.xml" \
             2>&1 | tee "$ARTIFACT_DIR/ctest.log"
 
       - name: Generate coverage XML and JSON
