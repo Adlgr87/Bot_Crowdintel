@@ -21,6 +21,8 @@
 - Added a GCC gcov coverage job with XML/JSON and an explicit `core/` scope.
 - Added `scripts/verify.sh` for one-command out-of-tree verification.
 - Split Docker build/runtime, removed in-image tests, and added a non-root `--network none` mock smoke with a runtime-generated key and loopback `/health` probe.
+- Made Python oracle imports/replay paths repository-relative and stabilized timing without changing thresholds.
+- Synchronized the gateway-cancel test fixture so TSan can observe completion safely.
 
 ## Repository hygiene
 
@@ -32,5 +34,5 @@
 - TSan could not link locally because the host lacks `libtsan.so.2.0.0`; the CI TSan job remains required.
 - Latency salts use OS CSPRNG entropy, so the JSON seed is `null` rather than fabricated.
 - GCC 16's gcov emitted known negative-hit counts; gcovr warns and ignores only that tool bug.
-- The comprehensive Python oracle has pre-existing load-sensitive timing checks (one 105/110 run followed by 110/110); thresholds were not changed.
+- The comprehensive Python oracle originally had machine-specific paths and load-sensitive timing; paths are now relative and timing uses warmup/100,000 samples with unchanged thresholds (10/10 local runs passed).
 - No live/network bot execution, venue credentials, deployment environment, order, or financial configuration was used.

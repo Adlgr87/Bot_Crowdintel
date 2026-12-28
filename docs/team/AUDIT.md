@@ -81,6 +81,7 @@ All commands below were executed on the worker branch before the final push.
 | ASan+UBSan CTest | exit 0; 41/41 passed; JUnit/log retained |
 | TSan local | **BLOQUEADO**: GCC 16.2.1 link failed because `/usr/lib64/libtsan.so.2.0.0` is absent; CI remains mandatory |
 | Python oracles | TWAP scaling, cross-validation, and comprehensive 110/110 passed |
+| Comprehensive oracle repetitions | 10/10 consecutive runs passed after portability/timing fixes; thresholds unchanged |
 | Latency after fix | 10,000/10,000 productive batches in all three engine paths; all existing p50 budgets passed |
 | Latency JSON | 7 metrics, 70,000 raw samples, compiler/hardware/iteration metadata |
 | C++ coverage | gcovr 8.3; 4,941/6,533 `core/` lines = 75.63%; 58 files; XML + JSON |
@@ -88,11 +89,27 @@ All commands below were executed on the worker branch before the final push.
 | Docker mock smoke | exit 0; user `10001:10001`, network `none`, `BOT_TICKS=1`, loopback `/health` HTTP 200; image built locally in 444.3 s |
 | Clean source archive | `git archive` of the final local SHA contained no build directories; out-of-tree `scripts/verify.sh` passed 41/41 and all gates on rerun |
 
-The comprehensive Python oracle is performance-sensitive and pre-existing
-flaky under host load: one clean-archive run reported 105/110 (five hot-path
-timing checks), while an immediate rerun reported 110/110. No threshold was
-relaxed. CI remains the authoritative repeatability check; a failure is retained
-as evidence rather than converted to a skip.
+The comprehensive Python oracle initially exposed two pre-existing portability
+problems: machine-specific absolute paths reduced the suite to 105 checks on a
+clean runner, and a 1 μs fee p99 check was sensitive to interpreter dispatch and
+sample count. Paths are now repository-relative, exact fee-table constants avoid
+redundant rounding, and the timing loops use warmup plus 100,000 samples. Every
+threshold is unchanged; 10/10 local runs passed after the fix.
+
+## CI rounds and fixes
+
+1. [Run 52290216078](https://github.com/Adlgr87/Bot_Crowdintel/actions/runs/52290216078)
+   failed on the absolute replay path (102–105/105 checks depending on variant)
+   and a TSan race in `test_gateway_cancel`'s fake client. Commits `21a286b` and
+   `45f61e9` fixed the paths/timing and publish/acquire ordering respectively.
+2. [Run 52295450300](https://github.com/Adlgr87/Bot_Crowdintel/actions/runs/52295450300)
+   and [run 52295461968](https://github.com/Adlgr87/Bot_Crowdintel/actions/runs/52295461968)
+   passed Clang, offline, ASan+UBSan, TSan, coverage, and container jobs. GCC
+   release exposed two workflow bugs: YAML parsed the unquoted token as a number,
+   and CTest resolved a relative JUnit path after changing into the build
+   directory. The token is now quoted and JUnit paths are absolute; the
+   artifact-backed gate correctly failed on the missing evidence.
+3. Final-SHA checks: pending the next push.
 
 Representative GCC latency p50 values from the verified run: pool decision
 337 ns, layered decision 479 ns, inline sign+submit 27,522 ns, isolated signature
