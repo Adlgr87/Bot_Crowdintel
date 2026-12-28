@@ -29,8 +29,10 @@ struct FakeClient {
     SubmitResult submit(const WireBody&) { submits.fetch_add(1); return {}; }
     bool cancel_order(const char* id) {
         if (!accept_cancel) return false;
-        cancels.fetch_add(1);
         std::snprintf(last_cancel, sizeof(last_cancel), "%s", id);
+        // Publish the payload before the completion flag.  The test reads the
+        // flag with acquire semantics, so TSan can model the happens-before edge.
+        cancels.fetch_add(1, std::memory_order_release);
         return true;
     }
     size_t rest_get(const char*, char*, size_t) { return 0; }
@@ -46,9 +48,9 @@ static void test_cancel_reaches_the_client() {
     OrderGateway<FakeClient> gw(c);
     gw.start();
     CHECK(gw.cancel_order(kId), "a valid id is enqueued");
-    for (int i = 0; i < 100 && c.cancels.load() == 0; ++i)
+    for (int i = 0; i < 100 && c.cancels.load(std::memory_order_acquire) == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    CHECK(c.cancels.load() == 1, "the worker called cancel_order exactly once");
+    CHECK(c.cancels.load(std::memory_order_acquire) == 1, "the worker called cancel_order exactly once");
     CHECK(std::strcmp(c.last_cancel, kId) == 0, "with the right id");
     CHECK(gw.cancelled_orders() == 1, "and the counter reflects it");
     gw.stop(false);

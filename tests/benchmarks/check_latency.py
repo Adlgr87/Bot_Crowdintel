@@ -16,6 +16,25 @@ checks = {
     "bayes posterior read": 1_000,
 }
 failed = False
+for label in (
+    "consumable-pool batches",
+    "layered batches",
+    "inline fallback",
+):
+    match = re.search(
+        rf"^{re.escape(label)}:\s*(\d+)/(\d+) productive", text, re.MULTILINE
+    )
+    if not match:
+        print(f"FAIL missing productive-sample metric: {label}")
+        failed = True
+        continue
+    productive, total = map(int, match.groups())
+    if total <= 0 or productive != total:
+        print(f"FAIL {label}: {productive}/{total} productive samples")
+        failed = True
+    else:
+        print(f"PASS {label}: {productive}/{total} productive samples")
+
 for label, budget_ns in checks.items():
     match = re.search(
         rf"^{re.escape(label)}.*?p50=\s*([0-9]+)\b", text, re.MULTILINE
@@ -25,6 +44,12 @@ for label, budget_ns in checks.items():
         failed = True
         continue
     actual = int(match.group(1))
+    if actual <= 0 or re.search(
+        rf"^{re.escape(label)}.*?mean=\s*(?:-?nan|inf)", text, re.MULTILINE
+    ):
+        print(f"FAIL invalid timing sample: {label}: p50={actual}")
+        failed = True
+        continue
     status = "PASS" if actual <= budget_ns else "FAIL"
     print(f"{status} {label}: p50={actual} ns, gross-regression budget={budget_ns} ns")
     failed |= actual > budget_ns

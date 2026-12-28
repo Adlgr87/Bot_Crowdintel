@@ -30,18 +30,24 @@ Therefore a sub-microsecond pool result is not a sub-microsecond order. The rele
 ## Reproducible local procedure
 
 ```bash
-cmake -S core -B build-release -DCMAKE_BUILD_TYPE=Release \
-  -DCROWDINTEL_CPU_TARGET=portable -DSECP256K1_ROOT=/path/to/pinned/secp256k1
-cmake --build build-release -j
-ctest --test-dir build-release --output-on-failure
+scripts/verify.sh
 
-# Record host/kernel/compiler/governor/affinity and then run several trials.
+# Or inspect a previously built tree:
 uname -a
 c++ --version
 lscpu
-build-release/bin/latency_bench | tee latency-$(date -u +%Y%m%dT%H%M%SZ).txt
-python3 tests/benchmarks/check_latency.py latency-*.txt
+BOT_TOKEN_ID=<public-test-token> build/bin/latency_bench --json latency.json \
+  | tee latency.txt
+python3 tests/benchmarks/check_latency.py latency.txt
 ```
+
+The JSON contains the command, compiler, hardware concurrency, iteration and
+warm-up counts, units, raw per-iteration samples, and min/p50/p90/p99/max/mean.
+Salts come from the OS CSPRNG, so `seed` is explicitly `null`; the timing
+workload is deterministic but cryptographic salts are not seeded. The checker
+requires all 10,000 batches in each engine path to be productive and rejects
+zero or non-finite timings. This prevents the previous false green where an
+exhausted daily-buy budget produced 0/10,000 productive batches and `mean=-nan`.
 
 The CI checker uses deliberately loose p50 budgets to detect gross algorithmic regressions. Shared-runner timing is too noisy for p99 SLO enforcement or comparisons between commits.
 

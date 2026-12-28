@@ -11,7 +11,8 @@ Ejecutar tras compilar C++ tests:
 """
 import sys
 import math
-sys.path.insert(0, '/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/python_oracle')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from twap import compute_twap_prob
 from fees import taker_fee_usd, taker_fee_prob, edge_after_fees

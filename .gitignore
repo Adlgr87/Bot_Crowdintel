@@ -3,6 +3,7 @@ build*/
 build_verify/
 build-tsan/
 build_asan/
+artifacts/
 
 # Logs
 *.log

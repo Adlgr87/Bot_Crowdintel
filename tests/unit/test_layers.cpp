@@ -44,6 +44,8 @@
 //   #include "bayesian_engine.hpp" / "evidence.hpp"
 
 static int g_failures = 0;
+static uint64_t g_fake_mono_ns = 0;
+static uint64_t fake_mono_ns() noexcept { return g_fake_mono_ns; }
 #define CHECK(cond, name)                                                     \
     do {                                                                      \
         if (cond) { std::printf("  PASS %s\n", name); }                       \
@@ -710,14 +712,24 @@ static void test_vol_gate_units() {
               "5.4% jump in 50 ms arms the cooldown");
         CHECK(gate.observe_mid(530000, t0 + 60000000ULL),
               "cooldown keeps blocking while armed");
-        CHECK(!gate.observe_mid(531000, t0 + 400000000ULL),
-              "cooldown lapses after 250 ms");
+        CHECK(gate.observe_mid(531000, t0 + 299999999ULL),
+              "one nanosecond before expiry flow is still paused");
+        CHECK(!gate.observe_mid(531000, t0 + 300000000ULL),
+              "exactly at expiry flow resumes without a new shock");
         CHECK(gate.shocks() == 1, "exactly one shock was counted");
+        // A second >5% jump restarts, rather than reuses, the cooldown.
+        CHECK(gate.observe_mid(560000, t0 + 310000000ULL),
+              "new shock after expiry arms a fresh cooldown");
+        CHECK(gate.observe_mid(560000, t0 + 559999999ULL),
+              "restarted cooldown blocks until its own expiry");
+        CHECK(!gate.observe_mid(560000, t0 + 560000000ULL),
+              "restarted cooldown expires exactly 250 ms after the new shock");
+        CHECK(gate.shocks() == 2, "the second shock is counted once");
         // A small move inside the window never arms.
-        CHECK(!gate.observe_mid(531000, t0 + 500000000ULL), "quiet re-arm");
-        CHECK(!gate.observe_mid(535000, t0 + 510000000ULL),
-              "0.75% move stays under the 5% bar");
-        CHECK(gate.shocks() == 1, "no phantom shocks on small moves");
+        CHECK(!gate.observe_mid(560000, t0 + 570000000ULL), "quiet re-arm");
+        CHECK(!gate.observe_mid(565000, t0 + 580000000ULL),
+              "0.89% move stays under the 5% bar");
+        CHECK(gate.shocks() == 2, "no phantom shocks on small moves");
     }
     {   // Slippage-vs-mid gate honours BOT_POOL_MAX_DEV_BPS (0 = off).
         MarketConfig cfg;  // default 200 bps
@@ -774,6 +786,7 @@ static void test_engine_shock_acceptance() {
     cfg.max_exposure_usd = 10000.0;
     cfg.max_portfolio_exposure_usd = 10000.0;
     cfg.max_daily_loss_usd = 10000.0;  // second signal must fit the budget
+    cfg.max_daily_buy_volume_usd = 10000.0;  // resumed signal must fit too
 
     OrderBookL2 book;
     book.set_tick_size(10000);
@@ -787,6 +800,8 @@ static void test_engine_shock_acceptance() {
     EngineLayers layers{};
     layers.journal_q = &journal_q;
     layers.volatility = &gate;
+    layers.mono_clock = fake_mono_ns;
+    g_fake_mono_ns = 1000000000ULL;
 
     std::atomic<bool> trading_enabled{true};
     PresignedOrderPool pool(cfg, signer, cfg.presign_ttl_ms);
@@ -801,7 +816,8 @@ static void test_engine_shock_acceptance() {
           "calm tight book trades through the gate untouched");
 
     // 2. Mid jumps +6% (0.50 -> 0.53) between two consecutive ticks
-    // (microseconds apart in wall clock, far under the 100 ms window).
+    // (50 ms on the injected clock, far under the 100 ms window).
+    g_fake_mono_ns = 1000000000ULL + 50000000ULL;
     bids[0] = {525000, 100000000000ULL};
     asks[0] = {535000, 100000000000ULL};
     book.set_book(bids, 1, asks, 1);
@@ -825,13 +841,40 @@ static void test_engine_shock_acceptance() {
     }
     CHECK(stale_logged, "suppressed stale ladder consumption is journaled");
 
-    // 3. Cooldown lapses (250 ms real time); the new book becomes the new
-    // normal and passive flow resumes at the refreshed prices.
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    // The refreshed ladder is keyed by exact price: the old 0.505 slot can
+    // never be consumed after the 0.530 mid shock, while the new 0.535 slot is
+    // immediately tradable once the cooldown expires.
+    const uint64_t target =
+        KellyEngine::usd_to_shares_fixed(cfg.max_order_usd, 0.535);
+    CHECK(pool.rebuild(525000, 535000, target, 10000),
+          "ladder renews at the post-shock book");
+    WireBody old_body{}, new_body{};
+    uint64_t size = 0, maker = 0, taker = 0;
+    CHECK(!pool.acquire_at_most(0, 505000, 10000, target, old_body,
+                                size, maker, taker),
+          "old-price ladder slot is rejected after renewal");
+    CHECK(pool.acquire_at_most(0, 535000, 10000, target, new_body,
+                               size, maker, taker),
+          "new-price ladder slot is consumable after renewal");
+
+    // 3. Cooldown is clock-driven, not sleep-driven.  A signal one
+    // nanosecond before expiry is suppressed; the same signal at the exact
+    // expiry is accepted against the refreshed book.
+    g_fake_mono_ns = 1000000000ULL + 50000000ULL +
+                     VolatilityGate::SHOCK_COOLDOWN_NS - 1;
+    book.set_book(bids, 1, asks, 1);
     signals.try_push(make_buy_signal(cfg, 0.90, 303));
+    CHECK(engine.run_tick() == TickResult::VOLATILITY_PAUSED &&
+              client.submissions() == 1,
+          "one nanosecond before expiry the refreshed flow stays paused");
+
+    g_fake_mono_ns = 1000000000ULL + 50000000ULL +
+                     VolatilityGate::SHOCK_COOLDOWN_NS;
+    book.set_book(bids, 1, asks, 1);
+    signals.try_push(make_buy_signal(cfg, 0.90, 304));
     const TickResult resumed = engine.run_tick();
     CHECK(resumed == TickResult::SUBMITTED && client.submissions() == 2,
-          "after the cooldown the gate adapts: flow resumes at new prices");
+          "exactly at cooldown expiry flow resumes at new prices");
 }
 
 // ── P4: BayesianEngine posterior math ────────────────────────────────────────

@@ -2,7 +2,7 @@ name: crowdintel-ci-v2
 
 on:
   push:
-    branches: [ main, feat/** ]
+    branches: [ main, feat/**, team/** ]
   pull_request:
     branches: [ main ]
 
@@ -13,12 +13,16 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 env:
   SECP256K1_COMMIT: 6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d
   PYTHON_VERSION: '3.11'
+  BOT_TOKEN_ID: '71321045679252212594626395510336467040167069592778062791519851593659551227755'
 
 jobs:
-  # ─── V2 Build, Test & Benchmark ───
   build-and-test:
     name: Build & Test (${{ matrix.compiler }} / net=${{ matrix.network }})
     runs-on: ubuntu-22.04
@@ -32,25 +36,18 @@ jobs:
             cxx: g++
             network: "ON"
             build_type: Release
-            extra_flags: ""
           - compiler: clang-release
             cc: clang
             cxx: clang++
             network: "ON"
             build_type: Release
-            extra_flags: ""
           - compiler: gcc-offline
             cc: gcc
             cxx: g++
             network: "OFF"
             build_type: Debug
-            extra_flags: "-DCROWDINTEL_FORCE_MOCK=ON"
-          - compiler: gcc-debug
-            cc: gcc
-            cxx: g++
-            network: "OFF"
-            build_type: Debug
-            extra_flags: "-DCROWDINTEL_FORCE_MOCK=ON"
+    env:
+      ARTIFACT_DIR: artifacts/${{ matrix.compiler }}-${{ matrix.network }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,12 +62,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Install Python oracle dependencies
-        run: |
-          python3 -m pip install --no-cache-dir \
-            numpy==1.26.4 \
-            scipy>=1.11
 
       - name: Build pinned libsecp256k1
         run: |
@@ -89,40 +80,47 @@ jobs:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
         run: |
+          mkdir -p "$ARTIFACT_DIR"
           cmake -S core -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
             -DCROWDINTEL_NETWORK=${{ matrix.network }} \
-            -DCROWDINTEL_CPU_TARGET=portable \
+            -DCROWDINTEL_CPU_TARGET=portable -DCROWDINTEL_LTO=OFF \
             -DSECP256K1_ROOT=/tmp/secp256k1 \
-            ${{ matrix.extra_flags }}
-          cmake --build build -- -j$(nproc)
+            2>&1 | tee "$ARTIFACT_DIR/configure.log"
+          cmake --build build -- -j"$(nproc)" 2>&1 | tee "$ARTIFACT_DIR/build.log"
 
-      - name: Native tests
-        run: ctest --test-dir build --output-on-failure --parallel $(nproc)
+      - name: Native tests (JUnit)
+        run: |
+          ctest --test-dir build --output-on-failure \
+            --output-junit "$PWD/$ARTIFACT_DIR/ctest.xml" \
+            2>&1 | tee "$ARTIFACT_DIR/ctest.log"
 
       - name: TWAP tau^1.5 regression check
-        run: |
-          python3 python_oracle/twap.py --verify-scaling
-          echo "TWAP tau^1.5 scaling validated"
+        run: python3 python_oracle/twap.py --verify-scaling 2>&1 | tee "$ARTIFACT_DIR/oracle-twap.log"
 
       - name: Fee engine parity check (Python vs C++)
-        run: |
-          python3 python_oracle/test_cross_validation.py
-          echo "Fee engine parity validated"
+        run: python3 python_oracle/test_cross_validation.py 2>&1 | tee "$ARTIFACT_DIR/oracle-cross.log"
 
-      - name: Canary validation suite (110 checks)
-        run: |
-          python3 python_oracle/test_comprehensive_validation.py
-          echo "Comprehensive canary validation passed"
+      - name: Comprehensive canary validation suite
+        run: python3 python_oracle/test_comprehensive_validation.py 2>&1 | tee "$ARTIFACT_DIR/oracle-comprehensive.log"
 
-      - name: Latency benchmark smoke test
+      - name: Latency benchmark and budget check
         if: matrix.compiler == 'gcc-release'
         run: |
-          build/bin/latency_bench | tee /tmp/latency.txt
-          python3 tests/benchmarks/check_latency.py /tmp/latency.txt
-          echo "Latency < 15μs p99 verified"
+          build/bin/latency_bench --json "$ARTIFACT_DIR/latency.json" \
+            2>&1 | tee "$ARTIFACT_DIR/latency.txt"
+          python3 tests/benchmarks/check_latency.py "$ARTIFACT_DIR/latency.txt" \
+            2>&1 | tee "$ARTIFACT_DIR/latency-check.log"
 
-  # ─── Sanitizers ───
+      - name: Upload native evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ matrix.compiler }}-${{ matrix.network }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
   sanitizers:
     name: Sanitizer (${{ matrix.name }})
     runs-on: ubuntu-22.04
@@ -131,15 +129,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: ASan+UBSan
+          - name: asan-ubsan
             cmake_args: -DCROWDINTEL_ASAN=ON -DCROWDINTEL_UBSAN=ON
-            env: |
-              ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1
-              UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
-          - name: TSan
+            asan_options: detect_leaks=1:strict_string_checks=1
+            ubsan_options: print_stacktrace=1:halt_on_error=1
+            tsan_options: ''
+          - name: tsan
             cmake_args: -DCROWDINTEL_TSAN=ON
-            env: |
-              TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
+            asan_options: ''
+            ubsan_options: ''
+            tsan_options: halt_on_error=1:second_deadlock_stack=1
+    env:
+      ARTIFACT_DIR: artifacts/san-${{ matrix.name }}
+      ASAN_OPTIONS: ${{ matrix.asan_options }}
+      UBSAN_OPTIONS: ${{ matrix.ubsan_options }}
+      TSAN_OPTIONS: ${{ matrix.tsan_options }}
     steps:
       - uses: actions/checkout@v4
 
@@ -147,8 +151,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build git \
-            clang libssl-dev libcurl4-openssl-dev
+            build-essential cmake ninja-build git clang libssl-dev libcurl4-openssl-dev
 
       - name: Build pinned libsecp256k1
         run: |
@@ -156,52 +159,119 @@ jobs:
           git -C /tmp/secp256k1 checkout --detach "$SECP256K1_COMMIT"
           test "$(git -C /tmp/secp256k1 rev-parse HEAD)" = "$SECP256K1_COMMIT"
           cmake -S /tmp/secp256k1 -B /tmp/secp256k1/build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
             -DSECP256K1_ENABLE_MODULE_RECOVERY=ON \
             -DSECP256K1_BUILD_BENCHMARK=OFF -DSECP256K1_BUILD_TESTS=OFF \
             -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF
           cmake --build /tmp/secp256k1/build
 
-      - name: Build and test with sanitizers
+      - name: Build and test with sanitizers (JUnit)
         run: |
+          mkdir -p "$ARTIFACT_DIR"
           cmake -S core -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCROWDINTEL_NETWORK=OFF -DCROWDINTEL_CPU_TARGET=portable \
             -DCROWDINTEL_LTO=OFF -DSECP256K1_ROOT=/tmp/secp256k1 \
-            ${{ matrix.cmake_args }}
-          cmake --build build -- -j$(nproc)
-          env ${{ matrix.env }} ctest --test-dir build --output-on-failure
+            ${{ matrix.cmake_args }} 2>&1 | tee "$ARTIFACT_DIR/configure.log"
+          cmake --build build -- -j"$(nproc)" 2>&1 | tee "$ARTIFACT_DIR/build.log"
+          ctest --test-dir build --output-on-failure \
+            --output-junit "$PWD/$ARTIFACT_DIR/ctest.xml" \
+            2>&1 | tee "$ARTIFACT_DIR/ctest.log"
 
-  # ─── Docker Production Container ───
+      - name: Upload sanitizer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ matrix.name }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
   production-container:
-    name: Production container
+    name: Production container mock smoke
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      ARTIFACT_DIR: artifacts/container
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build production image
-        run: |
-          if ! docker build --pull --progress=plain \
-              --file infra/docker/Dockerfile.prod \
-              --tag crowdintel:ci .; then
-            echo "::error::Production container build failed"
-            exit 1
-          fi
+      - name: Build and smoke non-root offline container
+        run: scripts/docker_smoke.sh --build
 
-      - name: Verify non-root runtime and image
-        run: |
-          test "$(docker image inspect crowdintel:ci --format '{{.Config.User}}')" = "10001:10001"
-          docker run --rm \
-            -e BOT_MODE=mock -e BOT_TICKS=1 \
-            -e BOT_PRIVATE_KEY_HEX=23dd72ba9070d7903cf60cad22700819abb7ae93c5788e15f038a0ece0a6697b \
-            crowdintel:ci
+      - name: Upload container evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-container
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
 
-  # ─── V2 Validation Gate ───
-  validation-gate:
-    name: V2 Validation Gate
+  coverage:
+    name: C++ coverage (gcov)
     runs-on: ubuntu-22.04
-    needs: [build-and-test, sanitizers, production-container]
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      ARTIFACT_DIR: artifacts/coverage
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git libssl-dev libcurl4-openssl-dev
+          python3 -m pip install --no-cache-dir gcovr==8.3
+
+      - name: Build pinned libsecp256k1
+        run: |
+          git clone --filter=blob:none https://github.com/bitcoin-core/secp256k1.git /tmp/secp256k1
+          git -C /tmp/secp256k1 checkout --detach "$SECP256K1_COMMIT"
+          test "$(git -C /tmp/secp256k1 rev-parse HEAD)" = "$SECP256K1_COMMIT"
+          cmake -S /tmp/secp256k1 -B /tmp/secp256k1/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DSECP256K1_ENABLE_MODULE_RECOVERY=ON \
+            -DSECP256K1_BUILD_BENCHMARK=OFF -DSECP256K1_BUILD_TESTS=OFF \
+            -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF
+          cmake --build /tmp/secp256k1/build
+
+      - name: Instrumented build and tests
+        run: |
+          mkdir -p "$ARTIFACT_DIR"
+          cmake -S core -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCROWDINTEL_NETWORK=OFF -DCROWDINTEL_CPU_TARGET=portable \
+            -DCROWDINTEL_LTO=OFF -DCROWDINTEL_COVERAGE=ON \
+            -DSECP256K1_ROOT=/tmp/secp256k1 \
+            2>&1 | tee "$ARTIFACT_DIR/configure.log"
+          cmake --build build -- -j"$(nproc)" 2>&1 | tee "$ARTIFACT_DIR/build.log"
+          ctest --test-dir build --output-on-failure \
+            --output-junit "$PWD/$ARTIFACT_DIR/ctest.xml" \
+            2>&1 | tee "$ARTIFACT_DIR/ctest.log"
+
+      - name: Generate coverage XML and JSON
+        run: |
+          gcovr --root "$PWD" --filter 'core/' build \
+            --gcov-ignore-parse-errors negative_hits.warn \
+            --xml-pretty --xml "$ARTIFACT_DIR/coverage.xml" \
+            --json "$ARTIFACT_DIR/coverage.json" \
+            --txt "$ARTIFACT_DIR/coverage.txt" \
+            2>&1 | tee "$ARTIFACT_DIR/gcovr.log"
+
+      - name: Upload coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-coverage
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  validation-gate:
+    name: V2 Validation Gate (artifact-backed)
+    runs-on: ubuntu-22.04
+    needs: [build-and-test, sanitizers, production-container, coverage]
+    if: always()
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -210,16 +280,34 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Run validation gate checks
+      - name: Validate evidence-contract tests
+        run: python3 -m unittest discover -s tests/scripts -p 'test_*.py'
+
+      - name: Download current-run evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: evidence-*
+          path: evidence
+          merge-multiple: true
+
+      - name: Validate H1-H10 evidence
+        env:
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+          SANITIZER_RESULT: ${{ needs.sanitizers.result }}
+          CONTAINER_RESULT: ${{ needs.production-container.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
         run: |
-          echo "H1: TWAP variance fix verified"
-          echo "H2: Fee calculator V2 parity verified"
-          echo "H3: Bias engine tilt cap enforced"
-          echo "H4: Venue FSM handles 425/429"
-          echo "H5: Async state store < 50ns push"
-          echo "H6: Canary suite passes 100%"
-          echo "H7: Latency hot-path < 15μs p99"
-          echo "H8: Cross-validation C++↔Python"
-          echo "H9: Sanitizers clean"
-          echo "H10: Docker non-root verified"
-          echo "All V2 validation gates passed"
+          python3 scripts/validate_evidence.py evidence \
+            --job-result "build-and-test=$BUILD_RESULT" \
+            --job-result "sanitizers=$SANITIZER_RESULT" \
+            --job-result "production-container=$CONTAINER_RESULT" \
+            --job-result "coverage=$COVERAGE_RESULT"
+
+      - name: Upload validation summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-validation
+          path: evidence/validation/
+          if-no-files-found: warn
+          retention-days: 14

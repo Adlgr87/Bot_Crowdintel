@@ -37,20 +37,13 @@ def taker_fee_usd(price: float, cat: MarketCategory = MarketCategory.Standard) -
     Policy: 0.01 $/contrato
     Geopolitics: 0.00 $/contrato
     """
-    p = max(0.0, min(1.0, price))
-    fee = 0.0
-
-    if cat == MarketCategory.Geopolitics:
-        fee = 0.0
-    elif cat == MarketCategory.Policy:
-        fee = 0.01
-    else:  # Standard
-        if p <= 0.1 or p >= 0.9:
-            fee = 0.0063
-        else:
-            fee = 0.0175
-    
-    return round_to_quantum(fee)
+    # Clamping does not change which side of the 0.1/0.9 thresholds the
+    # input falls on, so avoid two extra Python calls in this hot oracle.
+    if cat is MarketCategory.Geopolitics:
+        return 0.0
+    if cat is MarketCategory.Policy:
+        return 0.01
+    return 0.0063 if price <= 0.1 or price >= 0.9 else 0.0175
 
 def taker_fee_prob(price: float, cat: MarketCategory = MarketCategory.Standard) -> float:
     """
