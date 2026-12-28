@@ -47,8 +47,8 @@ START_NS="$(date +%s%N)"
   cmake --version | sed -n '1p'
   ninja --version
   nproc
-  git -C "$ROOT" rev-parse HEAD
-  git -C "$ROOT" branch --show-current
+  git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown
+  git -C "$ROOT" branch --show-current 2>/dev/null || echo unknown
   printf 'network=%s build_type=%s build_dir=%s\n' "$NETWORK" "$BUILD_TYPE" "$BUILD_DIR"
 } >"$ARTIFACT_DIR/environment.log" 2>&1
 
