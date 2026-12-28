@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -39,7 +40,16 @@ class ParseCtestTests(unittest.TestCase):
             "disabled": "0",
         }
         values.update({key: str(value) for key, value in overrides.items()})
-        ET.ElementTree(ET.Element("testsuite", values)).write(
+        root = ET.Element("testsuite", values)
+        for index in range(int(values["tests"])):
+            case = ET.SubElement(root, "testcase", name=f"case-{index}")
+            if index < int(values["failures"]):
+                ET.SubElement(case, "failure")
+            elif index < int(values["failures"]) + int(values["errors"]):
+                ET.SubElement(case, "error")
+            elif index < int(values["failures"]) + int(values["errors"]) + int(values["skipped"]):
+                ET.SubElement(case, "skipped")
+        ET.ElementTree(root).write(
             self.path, encoding="utf-8", xml_declaration=True
         )
 
@@ -63,12 +73,91 @@ class ParseCtestTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_evidence.parse_ctest(self.path, expected_tests=41)
 
+    def test_rejects_suite_counter_testcase_mismatch(self) -> None:
+        self.write_suite()
+        root = ET.parse(self.path).getroot()
+        root.set("tests", "42")
+        ET.ElementTree(root).write(self.path, encoding="utf-8", xml_declaration=True)
+        with self.assertRaisesRegex(ValueError, "does not match 41 testcases"):
+            validate_evidence.parse_ctest(self.path, expected_tests=41)
+
     def test_rejects_failures_or_errors(self) -> None:
         for key in ("failures", "errors"):
             with self.subTest(key=key):
                 self.write_suite(**{key: 1})
                 with self.assertRaises(ValueError):
                     validate_evidence.parse_ctest(self.path, expected_tests=41)
+
+
+class LatencyEvidenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.path = Path(self.tempdir.name) / "latency.json"
+
+    def write_latency(self) -> None:
+        metrics = []
+        for label in validate_evidence.BUDGETS_NS:
+            samples = [100, 200, 300, 400]
+            ordered = sorted(samples)
+            metrics.append({
+                "label": label,
+                "count": len(samples),
+                "productive": len(samples),
+                "total": len(samples),
+                "samples": samples,
+                "p50": ordered[int(0.50 * len(ordered))],
+                "p99": ordered[int(0.99 * len(ordered))],
+                "mean": sum(samples) / len(samples),
+            })
+        self.path.write_text(json.dumps({
+            "schema": 1,
+            "units": "ns",
+            "iterations": 4,
+            "metrics": metrics,
+        }), encoding="utf-8")
+
+    def test_accepts_statistics_reconciled_with_raw_samples(self) -> None:
+        self.write_latency()
+        result = validate_evidence.validate_latency(self.path)
+        self.assertEqual(result["decision+pool+mock-submit"]["count"], 4)
+
+    def test_rejects_percentile_not_derived_from_samples(self) -> None:
+        self.write_latency()
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data["metrics"][0]["p50"] = 999
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "percentiles do not match"):
+            validate_evidence.validate_latency(self.path)
+
+
+class CoverageEvidenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.root = Path(self.tempdir.name)
+
+    def write_coverage(self, json_covered: int = 1) -> None:
+        (self.root / "coverage.xml").write_text(
+            '<coverage line-rate="0.5" lines-covered="1" lines-valid="2"/>',
+            encoding="utf-8",
+        )
+        (self.root / "coverage.json").write_text(json.dumps({
+            "files": [{"lines": [
+                {"line_number": 1, "count": 1},
+                {"line_number": 2, "count": json_covered - 1},
+            ]}],
+        }), encoding="utf-8")
+
+    def test_accepts_matching_json_and_xml(self) -> None:
+        self.write_coverage()
+        result = validate_evidence.validate_coverage(self.root)
+        self.assertEqual(result["lines_covered"], 1)
+
+    def test_rejects_json_xml_count_mismatch(self) -> None:
+        self.write_coverage(json_covered=2)
+        with self.assertRaisesRegex(ValueError, "JSON/XML mismatch"):
+            validate_evidence.validate_coverage(self.root)
 
 
 class VerifyScriptTests(unittest.TestCase):

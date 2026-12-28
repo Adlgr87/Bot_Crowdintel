@@ -41,6 +41,23 @@ def parse_ctest(path: Path, *, expected_tests: int | None = None) -> dict:
         raise ValueError("no testsuite element")
     values = {key: int(suite.attrib.get(key, "0")) for key in
               ("tests", "failures", "errors", "skipped", "disabled")}
+    if any(value < 0 for value in values.values()):
+        raise ValueError("negative CTest counter")
+    cases = root.findall(".//testcase")
+    outcomes = {
+        "failures": sum(case.find("failure") is not None for case in cases),
+        "errors": sum(case.find("error") is not None for case in cases),
+        "skipped": sum(case.find("skipped") is not None for case in cases),
+    }
+    if values["tests"] != len(cases):
+        raise ValueError(
+            f"CTest tests counter {values['tests']} does not match {len(cases)} testcases"
+        )
+    for key, observed in outcomes.items():
+        if values[key] != observed:
+            raise ValueError(
+                f"CTest {key} counter {values[key]} does not match {observed} testcases"
+            )
     if expected_tests is None:
         if values["tests"] <= 0:
             raise ValueError("zero tests")
@@ -81,13 +98,26 @@ def validate_latency(path: Path) -> dict:
         if any(not isinstance(value, int) or value < 0 for value in samples):
             raise ValueError(f"{label}: invalid raw sample")
         p50 = int(metric["p50"])
-        if p50 <= 0 or not math.isfinite(float(metric["mean"])):
+        p99 = int(metric["p99"])
+        mean = float(metric["mean"])
+        ordered = sorted(samples)
+        expected_p50 = ordered[min(len(ordered) - 1, int(0.50 * len(ordered)))]
+        expected_p99 = ordered[min(len(ordered) - 1, int(0.99 * len(ordered)))]
+        expected_mean = sum(samples) / len(samples)
+        if p50 != expected_p50 or p99 != expected_p99:
+            raise ValueError(f"{label}: reported percentiles do not match raw samples")
+        if not math.isfinite(mean) or not math.isclose(mean, expected_mean, rel_tol=5e-6, abs_tol=1e-6):
+            raise ValueError(f"{label}: reported mean does not match raw samples")
+        if p50 <= 0:
             raise ValueError(f"{label}: invalid timing statistic")
         if p50 > budget:
             raise ValueError(f"{label}: p50 {p50} exceeds {budget} ns")
         if label in REQUIRED_ENGINE_METRICS:
-            if int(metric["productive"]) != int(metric["total"]) or int(metric["total"]) <= 0:
+            total = int(metric["total"])
+            if int(metric["productive"]) != total or total <= 0:
                 raise ValueError(f"{label}: not all batches productive")
+            if total != int(data.get("iterations", -1)):
+                raise ValueError(f"{label}: productive total does not match benchmark iterations")
     return {label: {"count": metrics[label]["count"], "p50_ns": metrics[label]["p50"],
                     "p99_ns": metrics[label]["p99"]} for label in BUDGETS_NS}
 
@@ -104,6 +134,17 @@ def validate_coverage(directory: Path) -> dict:
     data = read_json(json_path)
     if not data.get("files"):
         raise ValueError("coverage JSON has no files")
+    json_valid = sum(len(entry["lines"]) for entry in data["files"])
+    json_covered = sum(
+        line["count"] > 0 for entry in data["files"] for line in entry["lines"]
+    )
+    if json_valid != valid or json_covered != covered:
+        raise ValueError(
+            f"coverage JSON/XML mismatch: json={json_covered}/{json_valid} "
+            f"xml={covered}/{valid}"
+        )
+    if not math.isclose(rate, json_covered / json_valid, rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError("coverage JSON/XML line-rate mismatch")
     return {"lines_valid": valid, "lines_covered": covered, "line_rate": rate,
             "files": len(data["files"])}
 
@@ -160,7 +201,9 @@ def main() -> int:
 
     for variant in SANITIZER_VARIANTS:
         check("H8", f"sanitizer {variant}",
-              lambda variant=variant: parse_ctest(root / variant / "ctest.xml"))
+              lambda variant=variant: parse_ctest(
+                  root / variant / "ctest.xml", expected_tests=EXPECTED_NATIVE_TESTS
+              ))
 
     def latency_check():
         directory = root / "gcc-release-ON"
@@ -181,6 +224,9 @@ def main() -> int:
         return data
     check("H9", "container mock/non-root/offline/health", container_check)
 
+    check("H10", "coverage build CTest", lambda: parse_ctest(
+        root / "coverage" / "ctest.xml", expected_tests=EXPECTED_NATIVE_TESTS
+    ))
     check("H10", "C++ coverage scope", lambda: validate_coverage(root / "coverage"))
 
     failed = [item for item in checks if item["status"] == "FAIL"]

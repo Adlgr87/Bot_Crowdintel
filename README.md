@@ -201,7 +201,7 @@ CROWDINTEL_DOCKER_SMOKE=1 scripts/verify.sh
 or `CROWDINTEL_NETWORK` to override the defaults. The default build is offline
 (`CROWDINTEL_NETWORK=OFF`) and portable.
 
-**Current measured state: 41/41 CTest targets pass with GCC and Clang.** The
+**Current measured state: 41/41 CTest tests pass with GCC and Clang.** The
 former `layer_units` failure was a test-fixture bug: its first order exhausted
 the default 50 USD daily-buy budget, so the post-cooldown order was rejected by
 risk even after the 300 ms sleep. The regression now injects the monotonic clock,
@@ -213,9 +213,10 @@ The functional workflow is `crowdintel-ci-v2`. Its final gate downloads the
 current run's artifacts and validates H1–H10: GCC/Clang/offline CTest, Python
 cross-validation, the 110-check canary oracle, TWAP scaling, productive latency
 samples under the existing budgets, ASan+UBSan, TSan, the non-root offline mock
-container, and C++ coverage. Missing, empty, malformed, or failed evidence makes
-the gate fail. CodeQL Scheduled runs are static analysis and are not a substitute
-for this functional suite.
+container, and C++ coverage. The verifier and CI also run the evidence-contract
+unit tests. Missing, empty, malformed, or failed evidence makes the gate fail.
+CodeQL Scheduled runs are static analysis and are not a substitute for this
+functional suite.
 
 Behaviour that was verified rather than assumed:
 

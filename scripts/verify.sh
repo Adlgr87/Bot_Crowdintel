@@ -72,6 +72,8 @@ cmake --build "$BUILD_DIR" -j"$JOBS" 2>&1 | tee "$ARTIFACT_DIR/build.log"
 ctest --test-dir "$BUILD_DIR" --output-on-failure \
   --output-junit "$ARTIFACT_DIR/ctest.xml" 2>&1 | tee "$ARTIFACT_DIR/ctest.log"
 
+"$PYTHON" -m unittest discover -s "$ROOT/tests/scripts" -p 'test_*.py'
+
 "$PYTHON" "$ROOT/python_oracle/twap.py" --verify-scaling \
   >"$ARTIFACT_DIR/oracle-twap.log" 2>&1
 "$PYTHON" "$ROOT/python_oracle/test_cross_validation.py" \
