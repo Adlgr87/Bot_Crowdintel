@@ -188,19 +188,34 @@ disconnected duplicate is what a reader reaches for first.
 ## 6. Build and test
 
 ```bash
-# libsecp256k1 with the recovery module is a hard dependency
-export SECP256K1_ROOT=/path/to/secp256k1
-cmake -S core -B build -DCMAKE_BUILD_TYPE=Release -DCROWDINTEL_NETWORK=ON
-cmake --build build -j
-ctest --test-dir build --output-on-failure
+# One command: pinned dependency, out-of-tree build, CTest JUnit, Python
+# oracles, latency JSON and the existing latency budgets.
+scripts/verify.sh
+
+# Optional offline/non-root container smoke (Docker required).
+CROWDINTEL_DOCKER_SMOKE=1 scripts/verify.sh
 ```
 
-**Current state: 40 of 41 CTest targets pass.** The single failure is
-pre-existing and unrelated: `layer_units`'s "flow resumes after cooldown".
-Suppression has two sources — a time-based shock cooldown that expires, and a
-published regime pause that only recomputes on fresh book samples. That is a
-conservative failure (it stops trading, it never loses money), and changing it
-is a product decision, so it is left failing rather than silently "fixed".
+`scripts/verify.sh` keeps build output outside the repository and writes
+`artifacts/verify/`. Set `CROWDINTEL_BUILD_DIR`, `SECP256K1_ROOT`, `CC`, `CXX`,
+or `CROWDINTEL_NETWORK` to override the defaults. The default build is offline
+(`CROWDINTEL_NETWORK=OFF`) and portable.
+
+**Current measured state: 41/41 CTest targets pass with GCC and Clang.** The
+former `layer_units` failure was a test-fixture bug: its first order exhausted
+the default 50 USD daily-buy budget, so the post-cooldown order was rejected by
+risk even after the 300 ms sleep. The regression now injects the monotonic clock,
+checks 250 ms minus one nanosecond and the exact expiry, verifies cooldown
+restart, and proves old ladder prices are rejected while renewed prices are
+consumable. GCC and Clang each passed 20 consecutive `layer_units` runs.
+
+The functional workflow is `crowdintel-ci-v2`. Its final gate downloads the
+current run's artifacts and validates H1–H10: GCC/Clang/offline CTest, Python
+cross-validation, the 110-check canary oracle, TWAP scaling, productive latency
+samples under the existing budgets, ASan+UBSan, TSan, the non-root offline mock
+container, and C++ coverage. Missing, empty, malformed, or failed evidence makes
+the gate fail. CodeQL Scheduled runs are static analysis and are not a substitute
+for this functional suite.
 
 Behaviour that was verified rather than assumed:
 
@@ -306,7 +321,9 @@ Full reference: `docs/CONFIGURATION.md`. The ones that change behaviour:
    error. Closing it needs Data Streams credentials.
 5. **Samples are small:** 17 and 26 settled rounds for Motor A, 19 wallets for
    Motor B, 22 markets for Motor C. Directionally consistent, not powered studies.
-6. **`layer_units` fails** (see §6).
+6. **Coverage is measured, not complete.** The gcov job reports the exact
+   `core/` line universe; files such as `main_hot_path.cpp` can show 0% when the
+   suite does not execute that translation unit. See `docs/team/AUDIT.md`.
 
 ---
 
@@ -317,7 +334,8 @@ core/src/          engine, config, fee model, metrics, feeds, maker path
 core/include/      risk, book, SPSC rings, daily state, maker_quote, quote_registry
 core/crypto/       EIP-712 + libsecp256k1 signing, keccak, ChaCha20 salts
 infra/             Docker, systemd (SCHED_FIFO + CPU isolation), Prometheus, health
-scripts/           region preflight, three research gates, dead-code guard
+scripts/           region preflight, three research gates, dead-code guard,
+                   `verify.sh`, artifact-backed evidence validation
 tests/             41 CTest targets: unit, integration, acceptance, replay
 docs/              architecture, ADRs, three experiment write-ups, dead-code ledger,
                    CANARY_RUNBOOK.md (the two steps that need a human)
