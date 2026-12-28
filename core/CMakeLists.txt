@@ -217,7 +217,7 @@ set_target_properties(test_kelly PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BIN
 
 # VER-08: ComplianceGuard tests
 add_executable(test_compliance_guard ../tests/unit/test_compliance_guard.cpp)
-target_include_directories(test_compliance_guard PRIVATE include)
+crowdintel_target(test_compliance_guard)
 set_target_properties(test_compliance_guard PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # OBS-02: KellySizer ofi_adjust clamp + CalibrationGuard tests

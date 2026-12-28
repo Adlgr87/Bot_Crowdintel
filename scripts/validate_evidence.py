@@ -26,6 +26,7 @@ REQUIRED_ENGINE_METRICS = {
     "decision+inline-sign+mock-submit",
 }
 NATIVE_VARIANTS = ("gcc-release-ON", "clang-release-ON", "gcc-offline-OFF")
+EXPECTED_NATIVE_TESTS = 41
 SANITIZER_VARIANTS = ("san-asan-ubsan", "san-tsan")
 
 
@@ -33,15 +34,26 @@ def local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def parse_ctest(path: Path) -> dict:
+def parse_ctest(path: Path, *, expected_tests: int | None = None) -> dict:
     root = ET.parse(path).getroot()
     suite = root if local_name(root.tag) == "testsuite" else root.find(".//testsuite")
     if suite is None:
         raise ValueError("no testsuite element")
     values = {key: int(suite.attrib.get(key, "0")) for key in
               ("tests", "failures", "errors", "skipped", "disabled")}
-    if values["tests"] <= 0:
-        raise ValueError("zero tests")
+    if expected_tests is None:
+        if values["tests"] <= 0:
+            raise ValueError("zero tests")
+    else:
+        if values["tests"] != expected_tests:
+            raise ValueError(
+                f"expected {expected_tests} tests, got {values['tests']}"
+            )
+        if values["skipped"] or values["disabled"]:
+            raise ValueError(
+                f"native suite has {values['skipped']} skipped and "
+                f"{values['disabled']} disabled tests"
+            )
     if values["failures"] or values["errors"]:
         raise ValueError(f"failed tests: {values['failures']} failures, {values['errors']} errors")
     return values
@@ -122,7 +134,9 @@ def main() -> int:
     for index, variant in enumerate(NATIVE_VARIANTS, start=1):
         def native_check(variant=variant):
             nonlocal ctest_totals
-            result = parse_ctest(root / variant / "ctest.xml")
+            result = parse_ctest(
+                root / variant / "ctest.xml", expected_tests=EXPECTED_NATIVE_TESTS
+            )
             ctest_totals += result["tests"]
             return result
         check(f"H{index}", f"native CTest {variant}", native_check)

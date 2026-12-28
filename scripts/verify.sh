@@ -17,10 +17,17 @@ JOBS="${CROWDINTEL_JOBS:-$(nproc)}"
 case "$NETWORK" in ON|OFF) ;; *) echo "CROWDINTEL_NETWORK must be ON or OFF" >&2; exit 2 ;; esac
 mkdir -p "$WORK_ROOT" "$ARTIFACT_DIR"
 BUILD_DIR="$(realpath -m "$BUILD_DIR")"
-case "$BUILD_DIR" in "$ROOT"/*) echo "build directory must be outside the repository" >&2; exit 2 ;; esac
+case "$BUILD_DIR" in "$ROOT"|"$ROOT"/*) echo "build directory must be outside the repository" >&2; exit 2 ;; esac
 
-if [[ ! -f "$SECP_ROOT/build/lib/libsecp256k1.a" || ! -f "$SECP_ROOT/include/secp256k1.h" ]]; then
-  if [[ ! -d "$SECP_ROOT/.git" ]]; then
+if [[ -f "$SECP_ROOT/build/lib/libsecp256k1.a" && -f "$SECP_ROOT/include/secp256k1.h" && -e "$SECP_ROOT/.git" ]] &&
+   [[ "$(git -C "$SECP_ROOT" rev-parse HEAD 2>/dev/null)" == "$SECP_COMMIT" ]]; then
+  :
+else
+  if [[ -e "$SECP_ROOT" && ! -e "$SECP_ROOT/.git" ]]; then
+    echo "existing secp256k1 root is not a git checkout; cannot validate pinned revision" >&2
+    exit 2
+  fi
+  if [[ ! -e "$SECP_ROOT/.git" ]]; then
     git clone --filter=blob:none https://github.com/bitcoin-core/secp256k1.git "$SECP_ROOT"
   fi
   git -C "$SECP_ROOT" checkout --detach "$SECP_COMMIT"

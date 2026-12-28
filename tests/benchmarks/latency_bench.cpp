@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
     layered_hit.reserve(SAMPLES); bayes_update.reserve(SAMPLES);
     bayes_read.reserve(SAMPLES);
 
-    size_t successful = 0;
+    size_t pool_successful = 0;
     for (size_t i = 0; i < SAMPLES; ++i) {
         if (i % PresignedOrderPool::SIZE_BUCKETS == 0)
             pool.rebuild(470000, 530000, target_shares, cfg.tick_size);
@@ -126,9 +126,9 @@ int main(int argc, char** argv) {
         const uint64_t begin = clock_ns();
         const int result = engine.run_tick();
         const uint64_t end = clock_ns();
-        if (result == 1) { pool_hit.push_back(end - begin); ++successful; }
+        if (result == 1) { pool_hit.push_back(end - begin); ++pool_successful; }
     }
-    std::printf("consumable-pool batches: %zu/%zu productive\n", successful, SAMPLES);
+    std::printf("consumable-pool batches: %zu/%zu productive\n", pool_successful, SAMPLES);
 
     // Hot path with EVERY protective layer attached (P1 tracker, P2 brakes,
     // P3 adverse-selection gate).  Inert layer state and huge caps so every
@@ -208,15 +208,15 @@ int main(int argc, char** argv) {
     bids[0] = {450000, 2000000000};
     asks[0] = {550000, 2000000000};
     book.set_book(bids, 2, asks, 2);
-    successful = 0;
+    size_t inline_successful = 0;
     for (size_t i = 0; i < SAMPLES; ++i) {
         signals->try_push(make_signal(cfg, 0.75, signal_id++));
         const uint64_t begin = clock_ns();
         const int result = engine.run_tick();
         const uint64_t end = clock_ns();
-        if (result == 1) { inline_sign.push_back(end - begin); ++successful; }
+        if (result == 1) { inline_sign.push_back(end - begin); ++inline_successful; }
     }
-    std::printf("inline fallback: %zu/%zu productive\n", successful, SAMPLES);
+    std::printf("inline fallback: %zu/%zu productive\n", inline_successful, SAMPLES);
 
     uint8_t signature[65];
     for (size_t i = 0; i < SAMPLES; ++i) {
@@ -284,15 +284,16 @@ int main(int argc, char** argv) {
         std::vector<uint64_t> sorted = samples;
         std::sort(sorted.begin(), sorted.end());
         auto percentile = [&](double p) {
+            if (sorted.empty()) return uint64_t{0};
             return sorted[std::min(sorted.size() - 1,
                 static_cast<size_t>(p * static_cast<double>(sorted.size())))];
         };
         long double total_ns = 0;
         for (uint64_t value : sorted) total_ns += value;
         const uint64_t minimum = sorted.empty() ? 0 : sorted.front();
-        const uint64_t p50 = sorted.empty() ? 0 : percentile(0.50);
-        const uint64_t p90 = sorted.empty() ? 0 : percentile(0.90);
-        const uint64_t p99 = sorted.empty() ? 0 : percentile(0.99);
+        const uint64_t p50 = percentile(0.50);
+        const uint64_t p90 = percentile(0.90);
+        const uint64_t p99 = percentile(0.99);
         const uint64_t maximum = sorted.empty() ? 0 : sorted.back();
         const long double mean = sorted.empty() ? 0.0L : total_ns / sorted.size();
         std::printf("%-33s min=%6llu ns p50=%6llu p90=%6llu p99=%6llu max=%8llu mean=%8.1Lf\n",
@@ -327,10 +328,10 @@ int main(int argc, char** argv) {
         }
     };
 
-    report("decision+pool+mock-submit", pool_hit, successful, SAMPLES, true);
+    report("decision+pool+mock-submit", pool_hit, pool_successful, SAMPLES, true);
     report("decision+pool+layers+mock-submit", layered_hit,
            layered_successful, SAMPLES, true);
-    report("decision+inline-sign+mock-submit", inline_sign, successful,
+    report("decision+inline-sign+mock-submit", inline_sign, inline_successful,
            SAMPLES, true);
     report("sign only (Keccak+ECDSA)", sign_only, sign_only.size(), SAMPLES,
            false);
