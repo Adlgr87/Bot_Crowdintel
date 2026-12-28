@@ -19,8 +19,11 @@ import time
 import math
 import json
 import random
+from pathlib import Path
 
-sys.path.insert(0, '/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/python_oracle')
+ORACLE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = ORACLE_DIR.parent
+sys.path.insert(0, str(ORACLE_DIR))
 
 from twap import compute_twap_prob, ProbResult
 from fees import taker_fee_usd, taker_fee_prob, edge_after_fees, MarketCategory
@@ -362,7 +365,7 @@ def test_persistence_and_replay():
     """20 checks para persistencia y replay."""
     section("4. Persistencia y Replay")
     
-    runner = L2ReplayRunner("/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/tests/replay/sample_ticks.csv")
+    runner = L2ReplayRunner(str(REPO_ROOT / "tests" / "replay" / "sample_ticks.csv"))
     
     # Test loading
     loaded = runner.load_ticks()
@@ -409,7 +412,15 @@ def test_latency_budgets():
     section("5. Latencia del Hot Path")
     
     latencies = []
-    for _ in range(10000):
+    # Warm caches/interpreter dispatch and use enough samples that a single
+    # scheduler outlier does not define p99.9 on shared runners.
+    for _ in range(1000):
+        compute_twap_prob(
+            current_price=0.62, strike_price=0.60,
+            twap_window_total_sec=60.0, elapsed_in_window_sec=50.0,
+            sigma_annual_in=0.262, tick_time=50.0, price_sum=0.62*50.0, tick_count=500
+        )
+    for _ in range(100000):
         t0 = time.perf_counter_ns()
         result = compute_twap_prob(
             current_price=0.62, strike_price=0.60,
@@ -430,7 +441,9 @@ def test_latency_budgets():
     
     # Fee calc latency
     latencies2 = []
-    for _ in range(10000):
+    for _ in range(1000):
+        taker_fee_usd(0.973, MarketCategory.Standard)
+    for _ in range(100000):
         t0 = time.perf_counter_ns()
         fee = taker_fee_usd(0.973, MarketCategory.Standard)
         t1 = time.perf_counter_ns()
@@ -443,7 +456,9 @@ def test_latency_budgets():
     engine = BiasEngine()
     latencies3 = []
     ts = time.time_ns()
-    for _ in range(10000):
+    for _ in range(1000):
+        engine.apply_bias(0.50, ts)
+    for _ in range(100000):
         t0 = time.perf_counter_ns()
         bias = engine.apply_bias(0.50, ts)
         t1 = time.perf_counter_ns()
@@ -617,7 +632,7 @@ def test_end_to_end():
           f"msg={msg[:50]}")
     
     # Test replay
-    runner = L2ReplayRunner("/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/tests/replay/sample_ticks.csv")
+    runner = L2ReplayRunner(str(REPO_ROOT / "tests" / "replay" / "sample_ticks.csv"))
     runner.load_ticks()
     executed, rejected = runner.run_replay()
     check("E2E: Replay executes",

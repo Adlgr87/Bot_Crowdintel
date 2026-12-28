@@ -12,8 +12,10 @@ import sys
 import os
 import time
 import math
+from pathlib import Path
 
-sys.path.insert(0, '/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/python_oracle')
+ORACLE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ORACLE_DIR))
 
 from twap import compute_twap_prob
 from fees import taker_fee_usd, taker_fee_prob, edge_after_fees, MarketCategory
@@ -175,7 +177,7 @@ def run_canary_validation():
     # ── Check 5: Replay de 24h ─────────────────────────────────────────────────
     print("\n[Fase 5: Replay 24h Invariantes]")
     
-    csv_path = "/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/tests/replay/sample_ticks.csv"
+    csv_path = str(ORACLE_DIR.parent / "tests" / "replay" / "sample_ticks.csv")
     runner = L2ReplayRunner(csv_path)
     replay_pass = runner.run_24h_validation()
     

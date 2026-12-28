@@ -11,8 +11,11 @@ import os
 import math
 from typing import List, Tuple, Dict
 from datetime import datetime, timedelta
+from pathlib import Path
 
-sys.path.insert(0, '/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/python_oracle')
+ORACLE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ORACLE_DIR))
+REPO_ROOT = ORACLE_DIR.parent
 
 from twap import compute_twap_prob, ProbResult
 from fees import taker_fee_usd, edge_after_fees, MarketCategory
@@ -216,7 +219,7 @@ class L2ReplayRunner:
 
 # ── Runner principal ───────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    csv_path = "/home/adlg/Escritorio/Proyectos/Bot_BajaLatencia/Bot_Crowdintel/tests/replay/sample_ticks.csv"
+    csv_path = str(REPO_ROOT / "tests" / "replay" / "sample_ticks.csv")
     runner = L2ReplayRunner(csv_path)
     success = runner.run_24h_validation()
     
