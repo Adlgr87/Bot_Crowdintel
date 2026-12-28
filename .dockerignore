@@ -1,6 +1,8 @@
 # Build artifacts
 core/build*/
-build/
+build*/
+build_verify/
+artifacts/
 .git/
 
 # Python

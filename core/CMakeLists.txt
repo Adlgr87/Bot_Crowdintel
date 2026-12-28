@@ -11,6 +11,7 @@ option(CROWDINTEL_SANITIZERS "Backward-compatible alias for ASan + UBSan" OFF)
 option(CROWDINTEL_ASAN "Enable AddressSanitizer" OFF)
 option(CROWDINTEL_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
 option(CROWDINTEL_TSAN "Enable ThreadSanitizer" OFF)
+option(CROWDINTEL_COVERAGE "Enable GCC gcov/llvm-cov instrumentation" OFF)
 option(CROWDINTEL_BUILD_EXPERIMENTAL
     "Build targets that exercise orphaned / research code (engine_extensions, fee_calculator, kelly_sizer). OFF by default: these validate modules no production translation unit includes." OFF)
 set(CROWDINTEL_CPU_TARGET "portable" CACHE STRING
@@ -106,6 +107,15 @@ if(_sanitizers)
     target_link_options(crowdintel_options INTERFACE
         -fsanitize=${_sanitizer_list})
     message(STATUS "sanitizers: ${_sanitizer_list}")
+endif()
+
+if(CROWDINTEL_COVERAGE)
+    if(CROWDINTEL_TSAN OR CROWDINTEL_ASAN OR CROWDINTEL_UBSAN)
+        message(FATAL_ERROR "Coverage cannot be combined with sanitizers")
+    endif()
+    target_compile_options(crowdintel_options INTERFACE --coverage -O0 -g)
+    target_link_options(crowdintel_options INTERFACE --coverage)
+    message(STATUS "coverage: gcov instrumentation enabled")
 endif()
 
 if(CROWDINTEL_LTO)

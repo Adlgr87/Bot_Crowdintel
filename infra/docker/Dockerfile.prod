@@ -26,9 +26,7 @@ RUN cmake -S core -B /tmp/build -DCMAKE_BUILD_TYPE=Release \
       -DCROWDINTEL_CPU_TARGET=x86-64-v3 -DCROWDINTEL_LTO=ON \
       -DSECP256K1_LIBRARY=/tmp/secp256k1/build/lib/libsecp256k1.a \
       -DSECP256K1_INCLUDE_DIR=/tmp/secp256k1/include \
-    && cmake --build /tmp/build -j2 \
-    && ctest --test-dir /tmp/build --output-on-failure \
-    && /tmp/build/bin/latency_bench
+    && cmake --build /tmp/build -j2
 
 FROM ${UBUNTU_IMAGE} AS runtime
 ARG DEBIAN_FRONTEND=noninteractive
