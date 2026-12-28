@@ -152,6 +152,9 @@ struct EngineLayers {
     BayesianEngine* bayes = nullptr;
     SourceReliability* sources = nullptr;
     OrderBookL2* hedge_book = nullptr;                   // complement book (P2)
+    // Optional monotonic clock for deterministic embedders/tests.  Null uses
+    // the production steady clock; signal freshness keeps its realtime clock.
+    uint64_t (*mono_clock)() noexcept = nullptr;
 };
 
 // VER-08: ComplianceGuard configuration from MarketConfig.  Built once at
@@ -174,6 +177,7 @@ public:
                     const ComplianceConfig* compliance = nullptr)
         : cfg_(cfg), book_(book), signals_(signals), signer_(signer),
           pool_(pool), client_(client), trading_enabled_(trading_enabled),
+          mono_clock_(layers ? layers->mono_clock : nullptr),
           confirmed_inventory_(cfg.initial_position_shares) {
         if (layers) {
             account_q_ = layers->account_q;
@@ -221,7 +225,7 @@ public:
                 obs.ask.size != 0 && obs.bid.price < obs.ask.price) {
                 const uint64_t mid_obs = (obs.bid.price + obs.ask.price) / 2;
                 const bool shocked = volatility_->observe_mid(
-                    mid_obs, crowdintel::mono_ns());
+                    mid_obs, mono_now_ns());
                 flow_suppressed = shocked || volatility_->paused();
                 const uint32_t regime = volatility_->regime();
                 if (regime != last_regime_) {
@@ -588,6 +592,9 @@ public:
 private:
     static uint64_t realtime_ns() noexcept {
         return crowdintel::realtime_ns();
+    }
+    uint64_t mono_now_ns() const noexcept {
+        return mono_clock_ ? mono_clock_() : crowdintel::mono_ns();
     }
 
     // ── Brain (P4) ──────────────────────────────────────────────────────────
@@ -991,6 +998,7 @@ private:
     PresignedOrderPool& pool_;
     Client& client_;
     std::atomic<bool>* trading_enabled_;  // risk kill switch latches it
+    uint64_t (*mono_clock_)() noexcept = nullptr;
     SPSC_RingBuffer<AccountEvent>* account_q_ = nullptr;
     PositionTracker* tracker_ = nullptr;
     SPSC_RingBuffer<JournalEvent>* journal_q_ = nullptr;
